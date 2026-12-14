@@ -7,11 +7,12 @@ import { Button } from "@/components/ui/button";
 import { PricingCard } from "@/components/public/PricingCard";
 import { createTemporaryReservation } from "@/actions/reservations";
 import { getBookedTimeSlots } from "@/actions/bookings";
+import { getBlockedDates } from "@/actions/facilities";
 import { formatDisplayDate, formatShortDate, toDateString, calculateEndDate } from "@/lib/utils/dates";
 import { generateHourlySlots } from "@/lib/utils/slots";
 import { cn, formatINR } from "@/lib/utils/formatters";
 import { calcGst } from "@/lib/utils/gst";
-import { Calendar, Clock, Package, Loader2, Info, ArrowRight, Minus, Plus } from "lucide-react";
+import { Calendar, Clock, Package, Loader2, Info, ArrowRight, Minus, Plus, CalendarOff } from "lucide-react";
 import type { FacilityWithMedia, FacilityPackage } from "@/types/database";
 import type { BookingWizardState } from "@/types";
 
@@ -29,12 +30,19 @@ export function StepSlotSelect({ facility, state, onStateChange, onNext, onBack 
 
   const [selected, setSelected] = useState<FacilityPackage | null>(null);
   const [bookedSlots, setBookedSlots] = useState<{ start_time: string; end_time: string }[]>([]);
+  const [blockedDates, setBlockedDates] = useState<{ id: string; start_date: string; end_date: string; reason: string | null }[]>([]);
   const [loading, setLoading] = useState(false);
   const [loadingSlots, setLoadingSlots] = useState(false);
 
   // Multi-day state — lives at the top, independent of package selection
   const [isMultiDay, setIsMultiDay] = useState(false);
   const [endDateStr, setEndDateStr] = useState<string>(""); // "yyyy-MM-dd"
+
+  useEffect(() => {
+    getBlockedDates(facility.id)
+      .then((data) => setBlockedDates(data as any))
+      .catch((err) => console.error("Failed to load blocked dates", err));
+  }, [facility.id]);
 
   // Multi-slot range state (hourly)
   const [rangeStart, setRangeStart] = useState<string | null>(null);
@@ -280,7 +288,27 @@ export function StepSlotSelect({ facility, state, onStateChange, onNext, onBack 
   const needsTimeSlot = selected?.type === "hourly" || selected?.type === "monthly"
     || selected?.type === "quarterly" || selected?.type === "half_yearly" || selected?.type === "yearly";
   const hasValidRange = rangeStart !== null && rangeEnd !== null;
-  const canProceed = selected && (!needsTimeSlot || hasValidRange);
+
+  // Check if selected date (or multi-day/package range) overlaps any blocked date
+  const selectedStartStr = state.selectedDate ? toDateString(state.selectedDate) : null;
+  const selectedEffectiveEndStr = (() => {
+    if (!selectedStartStr) return null;
+    if (selected && ["monthly", "quarterly", "half_yearly", "yearly"].includes(selected.type)) {
+      return calculateEndDate(state.selectedDate!, selected.type) ?? selectedStartStr;
+    }
+    if (isMultiDay && endDateStr && endDateStr >= selectedStartStr) {
+      return endDateStr;
+    }
+    return selectedStartStr;
+  })();
+
+  const overlappingBlock = selectedStartStr && selectedEffectiveEndStr
+    ? blockedDates.find(
+        (bd) => bd.start_date <= selectedEffectiveEndStr && bd.end_date >= selectedStartStr
+      ) ?? null
+    : null;
+
+  const canProceed = Boolean(!overlappingBlock && selected && (!needsTimeSlot || hasValidRange));
 
   const bottomRef = useRef<HTMLDivElement>(null);
 
@@ -494,6 +522,20 @@ export function StepSlotSelect({ facility, state, onStateChange, onNext, onBack 
               <Info className="w-3.5 h-3.5 flex-shrink-0" />
               Set an end date later than the start date to book multiple days
             </p>
+          )}
+
+          {/* Blocked date warning banner */}
+          {overlappingBlock && (
+            <div className="flex items-start gap-2.5 text-xs font-medium text-red-800 bg-red-50 border border-red-200 rounded-lg px-3 py-2.5">
+              <CalendarOff className="w-4 h-4 text-red-600 flex-shrink-0 mt-0.5" />
+              <div>
+                <p className="font-semibold">This date is unavailable for booking</p>
+                <p className="text-red-700 mt-0.5">
+                  Blocked from {formatShortDate(overlappingBlock.start_date)} to {formatShortDate(overlappingBlock.end_date)}
+                  {overlappingBlock.reason ? ` — ${overlappingBlock.reason}` : ""}. Please choose a different date.
+                </p>
+              </div>
+            </div>
           )}
         </div>
       </div>

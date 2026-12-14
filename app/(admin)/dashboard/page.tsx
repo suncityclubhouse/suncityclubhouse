@@ -17,7 +17,7 @@ import { createAdminClient } from "@/lib/supabase/admin";
 import { getDashboardKPIs, getBookings } from "@/actions/bookings";
 
 export const metadata: Metadata = { title: "Dashboard | Admin" };
-export const revalidate = 60; // revalidate every minute
+export const dynamic = "force-dynamic";
 
 async function DashboardContent() {
   const db = createAdminClient();

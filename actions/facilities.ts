@@ -2,6 +2,7 @@
 
 import { createAdminClient } from "@/lib/supabase/admin";
 import { createClient } from "@/lib/supabase/server";
+import { revalidatePath } from "next/cache";
 import { deleteCloudinaryAsset } from "@/lib/cloudinary";
 import type { Facility, FacilityMedia, FacilityPackage, FacilityWithMedia } from "@/types/database";
 import type { ActionResult } from "@/types";
@@ -287,7 +288,7 @@ export async function getBlockedDates(facilityId?: string) {
   const db = createAdminClient();
   let query = db
     .from("blocked_dates")
-    .select("*")
+    .select("*, facility:facilities(id, name)")
     .eq("society_id", SOCIETY_ID)
     .order("start_date", { ascending: true });
 
@@ -304,22 +305,36 @@ export async function blockDates(params: {
   startDate: string;
   endDate: string;
   reason: string;
-  adminId: string;
+  adminId?: string;
 }): Promise<ActionResult> {
   const user = await verifyAdmin();
   if (!user) return { success: false, error: "Unauthorized" };
 
+  if (!params.startDate || !params.endDate) {
+    return { success: false, error: "Start date and end date are required." };
+  }
+  if (params.endDate < params.startDate) {
+    return { success: false, error: "End date cannot be earlier than start date." };
+  }
+
   const db = createAdminClient();
+  const { data: adminRecord } = await db
+    .from("admins")
+    .select("id")
+    .eq("id", user.id)
+    .maybeSingle();
+
   const { error } = await db.from("blocked_dates").insert({
     facility_id: params.facilityId ?? null,
     society_id: SOCIETY_ID,
     start_date: params.startDate,
     end_date: params.endDate,
-    reason: params.reason,
-    blocked_by: user.id,
+    reason: params.reason.trim(),
+    blocked_by: adminRecord?.id ?? null,
   });
 
   if (error) return { success: false, error: error.message };
+  revalidatePath("/dashboard/calendar");
   return { success: true };
 }
 
@@ -328,7 +343,12 @@ export async function removeBlockedDate(id: string): Promise<ActionResult> {
   if (!user) return { success: false, error: "Unauthorized" };
 
   const db = createAdminClient();
-  const { error } = await db.from("blocked_dates").delete().eq("id", id);
+  const { error } = await db
+    .from("blocked_dates")
+    .delete()
+    .eq("id", id)
+    .eq("society_id", SOCIETY_ID);
   if (error) return { success: false, error: error.message };
+  revalidatePath("/dashboard/calendar");
   return { success: true };
 }

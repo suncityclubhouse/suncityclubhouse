@@ -2,6 +2,7 @@
 
 import { createAdminClient } from "@/lib/supabase/admin";
 import { createClient } from "@/lib/supabase/server";
+import { findOverlappingBlockedDate } from "@/lib/supabase/blocked-dates";
 import { generateSessionToken } from "@/lib/utils/formatters";
 import { getReservationExpiry } from "@/lib/utils/dates";
 import type { SlotType, TemporaryReservation } from "@/types/database";
@@ -27,6 +28,19 @@ export async function createTemporaryReservation(params: {
     .from("temporary_reservations")
     .delete()
     .lt("expires_at", new Date().toISOString());
+
+  // Check if any selected date is blocked for this facility (or all facilities)
+  const blocked = await findOverlappingBlockedDate({
+    facilityId: params.facilityId,
+    startDate: params.bookingDate,
+    endDate: params.endDate,
+  });
+  if (blocked) {
+    return {
+      success: false,
+      error: `This facility is blocked on the selected date(s)${blocked.reason ? ` (${blocked.reason})` : ""}. Please choose another date.`,
+    };
+  }
 
   // Check for existing slot conflict with active bookings AND reservations
   const { data: isAvailable, error: checkError } = await db.rpc(

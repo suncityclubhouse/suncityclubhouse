@@ -3,13 +3,14 @@
 import { useState, useCallback } from "react";
 import { useRouter, useSearchParams } from "next/navigation";
 import { toast } from "sonner";
-import { Search, Filter, CheckCircle, XCircle, Eye, ChevronLeft, ChevronRight } from "lucide-react";
+import { Search, Filter, CheckCircle, XCircle, Eye, ChevronLeft, ChevronRight, Pencil } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogFooter } from "@/components/ui/dialog";
 import { Textarea } from "@/components/ui/textarea";
 import { StatusBadge } from "@/components/shared/StatusBadge";
+import { EditBookingModal, type EditableBooking } from "@/components/admin/EditBookingModal";
 import { updateBookingStatus } from "@/actions/bookings";
 import { formatShortDate, formatTimeDisplay } from "@/lib/utils/dates";
 import { formatINR } from "@/lib/utils/formatters";
@@ -40,6 +41,7 @@ export function AdminBookingsTable({ bookings, total, page, pageSize }: Bookings
   const searchParams = useSearchParams();
   const [rejectDialog, setRejectDialog] = useState<{ open: boolean; bookingId: string }>({ open: false, bookingId: "" });
   const [rejectReason, setRejectReason] = useState("");
+  const [editingBooking, setEditingBooking] = useState<EditableBooking | null>(null);
   const [loadingId, setLoadingId] = useState<string | null>(null);
   const [searchInput, setSearchInput] = useState<string>(searchParams.get("search") ?? "");
   const totalPages = Math.ceil(total / pageSize);
@@ -179,8 +181,17 @@ export function AdminBookingsTable({ bookings, total, page, pageSize }: Bookings
                   <td className="py-3 px-4"><StatusBadge status={b.status} /></td>
                   <td className="py-3 px-4">
                     <div className="flex items-center gap-1">
-                      <Button asChild variant="ghost" size="sm" className="w-8 h-8 p-0">
+                      <Button asChild variant="ghost" size="sm" className="w-8 h-8 p-0" title="View Booking">
                         <Link href={`/dashboard/bookings/${b.id}`}><Eye className="w-3.5 h-3.5" /></Link>
+                      </Button>
+                      <Button
+                        variant="ghost"
+                        size="sm"
+                        className="w-8 h-8 p-0 text-blue-600 hover:bg-blue-50"
+                        onClick={() => setEditingBooking(b as unknown as EditableBooking)}
+                        title="Edit Name / Date"
+                      >
+                        <Pencil className="w-3.5 h-3.5" />
                       </Button>
                       {b.status === "pending_approval" && (
                         <>
@@ -234,6 +245,12 @@ export function AdminBookingsTable({ bookings, total, page, pageSize }: Bookings
           </DialogFooter>
         </DialogContent>
       </Dialog>
+
+      <EditBookingModal
+        booking={editingBooking}
+        open={!!editingBooking}
+        onOpenChange={(o) => !o && setEditingBooking(null)}
+      />
     </div>
   );
 }
@@ -249,22 +266,29 @@ export function UpcomingBookingsTable({ bookings }: { bookings: any[] }) {
       <table className="w-full text-sm">
         <thead>
           <tr className="border-b border-stone-100">
-            {["Ref", "Customer", "Facility", "Date & Time", "Amount", "Status"].map((h) => (
-              <th key={h} className="text-left py-2.5 px-3 text-xs font-semibold text-stone-500 uppercase tracking-wider">{h}</th>
+            {["Ref", "Customer", "Facility", "Date & Time", "Amount", "Status", ""].map((h, i) => (
+              <th key={i} className="text-left py-2.5 px-3 text-xs font-semibold text-stone-500 uppercase tracking-wider">{h}</th>
             ))}
           </tr>
         </thead>
         <tbody className="divide-y divide-stone-50">
           {bookings.map((b) => (
             <tr key={b.id} className="hover:bg-stone-50 transition-colors">
-              <td className="py-3 px-3 font-mono text-xs text-stone-600">{b.booking_ref}</td>
+              <td className="py-3 px-3 font-mono text-xs text-stone-600">
+                <Link href={`/dashboard/bookings/${b.id}`} className="hover:underline text-blue-700">
+                  {b.booking_ref}
+                </Link>
+              </td>
               <td className="py-3 px-3">
                 <div className="font-medium text-stone-900">{b.customer_name}</div>
                 <div className="text-xs text-stone-400">{b.customer_phone}</div>
               </td>
               <td className="py-3 px-3 text-stone-700">{b.facility?.name ?? "—"}</td>
               <td className="py-3 px-3 text-stone-600">
-                <div>{formatShortDate(b.booking_date)}</div>
+                <div>
+                  {formatShortDate(b.booking_date)}
+                  {b.end_date && b.end_date !== b.booking_date ? ` – ${formatShortDate(b.end_date)}` : ""}
+                </div>
                 {b.start_time ? (
                   <div className="text-xs text-stone-400">
                     {b.slot_type !== "hourly" && <span className="capitalize">{b.slot_type.replace(/_/g, " ")}: </span>}
@@ -278,6 +302,14 @@ export function UpcomingBookingsTable({ bookings }: { bookings: any[] }) {
               </td>
               <td className="py-3 px-3 font-medium text-stone-900">{formatINR(b.total_amount)}</td>
               <td className="py-3 px-3"><StatusBadge status={b.status} /></td>
+              <td className="py-3 px-3 text-right">
+                <Link
+                  href={`/dashboard/bookings/${b.id}`}
+                  className="text-xs font-medium text-blue-700 hover:underline"
+                >
+                  View
+                </Link>
+              </td>
             </tr>
           ))}
         </tbody>

@@ -2,6 +2,8 @@
 
 import { createAdminClient } from "@/lib/supabase/admin";
 import { createClient } from "@/lib/supabase/server";
+import { revalidatePath } from "next/cache";
+import { findOverlappingBlockedDate } from "@/lib/supabase/blocked-dates";
 import { getReservationByToken } from "@/actions/reservations";
 import { getBookingExpiry, calculateEndDate } from "@/lib/utils/dates";
 import {
@@ -56,14 +58,30 @@ export async function createBooking(params: {
     };
   }
 
-  // 2. Release the user's own temp reservation FIRST so it doesn't
+  // 2. Compute end_date for multi-day types (server-side safety net)
+  const endDate = params.endDate ?? calculateEndDate(params.bookingDate, params.slotType);
+
+  // 3. Check if any selected date is blocked for this facility (or all facilities)
+  const blocked = await findOverlappingBlockedDate({
+    facilityId: params.facilityId,
+    startDate: params.bookingDate,
+    endDate,
+  });
+  if (blocked) {
+    return {
+      success: false,
+      error: `This facility is blocked on the selected date(s)${blocked.reason ? ` (${blocked.reason})` : ""}. Please choose another date.`,
+    };
+  }
+
+  // 4. Release the user's own temp reservation FIRST so it doesn't
   //    conflict with the availability check (which also checks temp_reservations)
   await db
     .from("temporary_reservations")
     .delete()
     .eq("session_token", params.sessionToken);
 
-  // 3. Double-booking prevention: use Supabase function to check availability
+  // 5. Double-booking prevention: use Supabase function to check availability
   const { data: isAvailable, error: checkError } = await db.rpc(
     "check_slot_availability",
     {
@@ -73,7 +91,7 @@ export async function createBooking(params: {
       p_end_time: params.endTime ?? null,
       p_slot_type: params.slotType,
       p_exclude_id: null,
-      p_end_date: params.endDate ?? null,
+      p_end_date: endDate ?? null,
       p_quantity: params.quantity ?? 1,
     }
   );
@@ -99,9 +117,6 @@ export async function createBooking(params: {
   const bookingRef = refData as string;
   const expiresAt = getBookingExpiry();
   const { formValues } = params;
-
-  // 4. Compute end_date for multi-day types (server-side safety net)
-  const endDate = params.endDate ?? calculateEndDate(params.bookingDate, params.slotType);
 
   // 5. Insert booking
   const { data: booking, error: insertError } = await db
@@ -249,6 +264,12 @@ export async function uploadPaymentProof(params: {
   const facilityName = facility?.name ?? "Facility";
 
   // Emails removed as per user request to save quota
+
+  revalidatePath("/dashboard");
+  revalidatePath("/dashboard/bookings");
+  revalidatePath("/dashboard/bookings/active");
+  revalidatePath("/dashboard/calendar");
+  revalidatePath(`/dashboard/bookings/${params.bookingId}`);
 
   return { success: true };
 }
@@ -509,6 +530,12 @@ export async function updateBookingStatus(params: {
     }
   }
 
+  revalidatePath("/dashboard");
+  revalidatePath("/dashboard/bookings");
+  revalidatePath("/dashboard/bookings/active");
+  revalidatePath("/dashboard/calendar");
+  revalidatePath(`/dashboard/bookings/${params.bookingId}`);
+
   return { success: true };
 }
 
@@ -546,7 +573,7 @@ export async function getFacilityAvailability(params: {
 
   const { data: bookings } = await db
     .from("bookings")
-    .select("booking_date, end_date, slot_type, start_time, end_time, status")
+    .select("booking_date, end_date, slot_type, start_time, end_time, status, expires_at")
     .eq("facility_id", params.facilityId)
     .not("status", "in", "(rejected,cancelled,expired)")
     .lte("booking_date", maxDate);
@@ -557,6 +584,14 @@ export async function getFacilityAvailability(params: {
     .eq("facility_id", params.facilityId)
     .gt("expires_at", new Date().toISOString())
     .lte("booking_date", maxDate);
+
+  const { data: blockedDates } = await db
+    .from("blocked_dates")
+    .select("start_date, end_date")
+    .eq("society_id", SOCIETY_ID)
+    .or(`facility_id.eq.${params.facilityId},facility_id.is.null`)
+    .lte("start_date", maxDate)
+    .gte("end_date", minDate);
 
   const nowMs = Date.now();
   const validBookings = [
@@ -572,6 +607,14 @@ export async function getFacilityAvailability(params: {
   const result: Record<string, "available" | "partial" | "booked"> = {};
 
   for (const date of params.dates) {
+    const isBlocked = (blockedDates ?? []).some(
+      (bd: any) => date >= bd.start_date && date <= bd.end_date
+    );
+    if (isBlocked) {
+      result[date] = "booked";
+      continue;
+    }
+
     const dayBookings = validBookings.filter((b: any) => {
       const bEnd = b.end_date || b.booking_date;
       return date >= b.booking_date && date <= bEnd;
@@ -602,6 +645,15 @@ export async function getBookedTimeSlots(params: {
   date: string; // "yyyy-MM-dd"
 }): Promise<{ start_time: string; end_time: string }[]> {
   const db = createAdminClient();
+
+  const blocked = await findOverlappingBlockedDate({
+    facilityId: params.facilityId,
+    startDate: params.date,
+    endDate: params.date,
+  });
+  if (blocked) {
+    return [{ start_time: "00:00", end_time: "23:59" }];
+  }
 
   const { data: bookings } = await db
     .from("bookings")
@@ -856,6 +908,22 @@ export async function createAdminBooking(params: {
     .maybeSingle();
   const adminId: string | null = adminRecord?.id ?? null;
 
+  const { calculateEndDate } = await import("@/lib/utils/dates");
+  const endDate = params.endDate ?? calculateEndDate(params.bookingDate, params.slotType);
+
+  // 2b. Check if any selected date is blocked for this facility (or all facilities)
+  const blocked = await findOverlappingBlockedDate({
+    facilityId: params.facilityId,
+    startDate: params.bookingDate,
+    endDate,
+  });
+  if (blocked) {
+    return {
+      success: false,
+      error: `This facility is blocked on the selected date(s)${blocked.reason ? ` (${blocked.reason})` : ""}. Unblock the dates from Calendar first or choose another date.`,
+    };
+  }
+
   // 3. Double-booking prevention (still enforced for admin bookings)
   const { data: isAvailable, error: checkError } = await db.rpc(
     "check_slot_availability",
@@ -866,7 +934,7 @@ export async function createAdminBooking(params: {
       p_end_time: params.endTime ?? null,
       p_slot_type: params.slotType,
       p_exclude_id: null,
-      p_end_date: params.endDate ?? null,
+      p_end_date: endDate ?? null,
       p_quantity: params.quantity ?? 1,
     }
   );
@@ -890,8 +958,6 @@ export async function createAdminBooking(params: {
   }
 
   const bookingRef = refData as string;
-  const { calculateEndDate } = await import("@/lib/utils/dates");
-  const endDate = params.endDate ?? calculateEndDate(params.bookingDate, params.slotType);
 
   // 5. Build update object based on status
   const now = new Date().toISOString();
@@ -972,8 +1038,140 @@ export async function createAdminBooking(params: {
     }).catch((e) => console.error("[createAdminBooking] whatsapp:", e));
   }
 
+  revalidatePath("/dashboard");
+  revalidatePath("/dashboard/bookings");
+  revalidatePath("/dashboard/bookings/active");
+  revalidatePath("/dashboard/calendar");
+
   return {
     success: true,
     data: { bookingId: booking.id, bookingRef: booking.booking_ref },
+  };
+}
+
+// ============================================================
+// ADMIN: EDIT BOOKING NAME & DATE (preserves amenities & price)
+// ============================================================
+
+export async function updateBookingDetails(params: {
+  bookingId: string;
+  customerName: string;
+  bookingDate: string;
+  endDate?: string | null;
+}): Promise<ActionResult<{ bookingDate: string; endDate: string | null }>> {
+  const user = await verifyAdmin();
+  if (!user) return { success: false, error: "Unauthorized" };
+
+  const trimmedName = params.customerName.trim();
+  if (trimmedName.length < 2) {
+    return { success: false, error: "Customer name must be at least 2 characters." };
+  }
+
+  const datePattern = /^\d{4}-\d{2}-\d{2}$/;
+  if (!datePattern.test(params.bookingDate)) {
+    return { success: false, error: "Please enter a valid start date." };
+  }
+  if (params.endDate && !datePattern.test(params.endDate)) {
+    return { success: false, error: "Please enter a valid end date." };
+  }
+
+  const db = createAdminClient();
+
+  const { data: existing, error: fetchErr } = await db
+    .from("bookings")
+    .select(
+      "id, facility_id, slot_type, booking_date, end_date, start_time, end_time, quantity, status, customer_name"
+    )
+    .eq("id", params.bookingId)
+    .single();
+
+  if (fetchErr || !existing) {
+    return { success: false, error: "Booking not found." };
+  }
+
+  let resolvedEndDate: string | null;
+  const isFixedPackage = ["monthly", "quarterly", "half_yearly", "yearly"].includes(
+    existing.slot_type
+  );
+
+  if (isFixedPackage) {
+    resolvedEndDate = calculateEndDate(params.bookingDate, existing.slot_type);
+  } else if (params.endDate && params.endDate.trim() !== "") {
+    if (params.endDate < params.bookingDate) {
+      return { success: false, error: "End date cannot be earlier than start date." };
+    }
+    resolvedEndDate = params.endDate;
+  } else if (existing.end_date === null) {
+    resolvedEndDate = null;
+  } else {
+    resolvedEndDate = params.bookingDate;
+  }
+
+  const datesChanged =
+    params.bookingDate !== existing.booking_date ||
+    (resolvedEndDate ?? null) !== (existing.end_date ?? null);
+
+  if (datesChanged && !["rejected", "cancelled", "expired"].includes(existing.status)) {
+    const blocked = await findOverlappingBlockedDate({
+      facilityId: existing.facility_id,
+      startDate: params.bookingDate,
+      endDate: resolvedEndDate,
+    });
+    if (blocked) {
+      return {
+        success: false,
+        error: `Selected date(s) are blocked${blocked.reason ? ` (${blocked.reason})` : ""}. Please unblock first or pick another date.`,
+      };
+    }
+
+    const { data: isAvailable, error: checkError } = await db.rpc(
+      "check_slot_availability",
+      {
+        p_facility_id: existing.facility_id,
+        p_booking_date: params.bookingDate,
+        p_start_time: existing.start_time ?? null,
+        p_end_time: existing.end_time ?? null,
+        p_slot_type: existing.slot_type,
+        p_exclude_id: existing.id,
+        p_end_date: resolvedEndDate ?? null,
+        p_quantity: existing.quantity ?? 1,
+      }
+    );
+
+    if (checkError) {
+      console.error("[updateBookingDetails] availability check error:", checkError);
+      return { success: false, error: "Could not verify slot availability. Please try again." };
+    }
+
+    if (!isAvailable) {
+      return {
+        success: false,
+        error: "The selected date(s) are not available for this facility/slot. Please choose another date.",
+      };
+    }
+  }
+
+  const { error: updateErr } = await db
+    .from("bookings")
+    .update({
+      customer_name: trimmedName,
+      booking_date: params.bookingDate,
+      end_date: resolvedEndDate,
+    })
+    .eq("id", params.bookingId);
+
+  if (updateErr) {
+    return { success: false, error: updateErr.message };
+  }
+
+  revalidatePath("/dashboard");
+  revalidatePath("/dashboard/bookings");
+  revalidatePath("/dashboard/bookings/active");
+  revalidatePath("/dashboard/calendar");
+  revalidatePath(`/dashboard/bookings/${params.bookingId}`);
+
+  return {
+    success: true,
+    data: { bookingDate: params.bookingDate, endDate: resolvedEndDate },
   };
 }

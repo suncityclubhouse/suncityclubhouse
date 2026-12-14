@@ -3,10 +3,11 @@
 import { useState } from "react";
 import { useRouter } from "next/navigation";
 import { toast } from "sonner";
-import { CheckCircle, XCircle, Ban, CheckCheck, Loader2 } from "lucide-react";
+import { CheckCircle, XCircle, Ban, CheckCheck, Loader2, Pencil } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogFooter } from "@/components/ui/dialog";
 import { Textarea } from "@/components/ui/textarea";
+import { EditBookingModal } from "@/components/admin/EditBookingModal";
 import { updateBookingStatus } from "@/actions/bookings";
 import type { Booking } from "@/types/database";
 
@@ -21,6 +22,7 @@ export function BookingActionsPanel({ booking }: BookingActionsPanelProps) {
   const [cancelOpen, setCancelOpen] = useState(false);
   const [rejectReason, setRejectReason] = useState("");
   const [approveOpen, setApproveOpen] = useState(false);
+  const [editOpen, setEditOpen] = useState(false);
   const [paymentMode, setPaymentMode] = useState("upi");
 
   const canApprove = booking.status === "pending_approval";
@@ -75,6 +77,23 @@ export function BookingActionsPanel({ booking }: BookingActionsPanelProps) {
 
   return (
     <div className="flex flex-wrap gap-2">
+      <Button
+        variant="outline"
+        size="sm"
+        onClick={() => setEditOpen(true)}
+        disabled={loading}
+        className="gap-1.5 text-stone-700 border-stone-200 hover:bg-stone-50"
+      >
+        <Pencil className="w-3.5 h-3.5" />
+        Edit Name / Date
+      </Button>
+
+      <EditBookingModal
+        booking={booking}
+        open={editOpen}
+        onOpenChange={setEditOpen}
+      />
+
       {canApprove && (
         <Button
           onClick={() => setApproveOpen(true)}
